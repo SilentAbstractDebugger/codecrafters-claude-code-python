@@ -83,8 +83,10 @@ def load_skill(prompt):
             break
 
         skill_body = (
-            f"Skill: {skill_name} (located at {skill_file.parent.as_posix()})\n"
-            "Paths in the instructions below are relative to that folder.\n\n"
+            f"User-invoked skill: /{skill_name}\n"
+            f"Skill directory: {skill_file.parent.as_posix()}\n"
+            "The skill instructions have already been loaded below.\n"
+            "Paths to bundled files are relative to the skill directory.\n\n"
             + parts[2].strip()
         )
 
@@ -253,12 +255,22 @@ def main():
                 tool_call.function.arguments
             )
 
-            # Read Tool
+        # Read Tool
             if function_name == "Read":
                 file_path = arguments["file_path"]
 
-                with open(file_path, "r", encoding="utf-8") as file:
-                    content = file.read()
+                try:
+                    with open(file_path, "r", encoding="utf-8") as file:
+                        content = file.read()
+
+                except IsADirectoryError:
+                    content = (
+                        f"{file_path} is a directory, not a file. "
+                        "Please specify a file path."
+                    )
+
+                except OSError as e:
+                    content = f"Error reading file: {e}"
 
             # Write Tool
             elif function_name == "Write":
