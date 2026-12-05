@@ -144,6 +144,13 @@ def main():
 
     if skills:
         system_prompt = (
+            "You are a coding assistant that supports skills.\n"
+            "Users can explicitly invoke skills using slash commands.\n"
+            "When a skill is invoked, its expanded instructions "
+            "are provided as user messages.\n"
+            "Multiple skills may be invoked in a single request.\n"
+            "Skills may perform simple tasks such as formatting "
+            "text or returning specific values.\n\n"
             "You have access to the following skills:\n\n"
             + "\n".join(skills)
         )
