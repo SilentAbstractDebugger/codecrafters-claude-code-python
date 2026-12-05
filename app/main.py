@@ -26,7 +26,6 @@ def main():
 
     client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
 
-    # CHANGE 1: Maintain conversation history
     messages = [
         {"role": "user", "content": args.p}
     ]
@@ -48,10 +47,32 @@ def main():
                     "required": ["file_path"],
                 },
             },
+        },
+
+        # CHANGE 1: Advertise Write Tool
+        {
+            "type": "function",
+            "function": {
+                "name": "Write",
+                "description": "Write content to a file",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "file_path": {
+                            "type": "string",
+                            "description": "The path of the file to write to",
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "The content to write to the file",
+                        },
+                    },
+                    "required": ["file_path", "content"],
+                },
+            },
         }
     ]
 
-    # CHANGE 2: Agent loop
     while True:
 
         chat = client.chat.completions.create(
@@ -65,17 +86,14 @@ def main():
 
         message = chat.choices[0].message
 
-        # CHANGE 3: Store assistant response
         messages.append(
             message.model_dump(exclude_none=True)
         )
 
-        # No tool calls means final answer is ready
         if not message.tool_calls:
             print(message.content)
             break
 
-        # CHANGE 4: Execute every requested tool
         for tool_call in message.tool_calls:
 
             function_name = tool_call.function.name
@@ -88,10 +106,19 @@ def main():
 
                 with open(file_path, "r", encoding="utf-8") as file:
                     content = file.read()
+
+            # CHANGE 2: Execute Write Tool
+            elif function_name == "Write":
+                file_path = arguments["file_path"]
+
+                with open(file_path, "w", encoding="utf-8") as file:
+                    file.write(arguments["content"])
+
+                content = "File written successfully"
+
             else:
                 content = "Unknown tool"
 
-            # CHANGE 5: Send tool result back to LLM
             messages.append({
                 "role": "tool",
                 "tool_call_id": tool_call.id,
