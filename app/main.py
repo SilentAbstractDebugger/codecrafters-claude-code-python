@@ -165,6 +165,139 @@ def is_forked_skill(skill_name):
 
     return False
 
+def collect_diagnostics(
+    lsp_client,
+    opened_files,
+    diagnostic_state,
+    messages,
+):
+
+    if lsp_client is None:
+        return
+
+    # Read newly available notifications
+    response = lsp_client.call(
+        "notifications",
+        {
+            "after": diagnostic_state["cursor"],
+            "timeoutMs": 0
+        }
+    )
+
+    # Handle wrapped response if present
+    if isinstance(response, dict) and "result" in response:
+        response = response["result"]
+
+    # Always update cursor
+    diagnostic_state["cursor"] = response["cursor"]
+
+    # Process notifications
+    for notification in response["notifications"]:
+
+        if notification.get("method") != \
+                "textDocument/publishDiagnostics":
+            continue
+
+        params = notification["params"]
+
+        uri = params["uri"]
+
+        version = params.get("version")
+
+        # Ignore stale or mismatched versions
+        if version is not None:
+            if opened_files.get(uri) != version:
+                continue
+
+        # Latest current report replaces previous report
+        diagnostic_state["current"][uri] = params.get(
+            "diagnostics", []
+        )
+
+    # Find latest tool result
+    latest_tool = None
+
+    for message in reversed(messages):
+
+        if message.get("role") == "tool":
+            latest_tool = message
+            break
+
+    if latest_tool is None:
+        return
+
+    output = []
+
+    # Process current diagnostics for every file
+    for uri, diagnostics in diagnostic_state["current"].items():
+
+        previous = diagnostic_state["shown"].get(
+            uri, set()
+        )
+
+        current = set()
+
+        new_issues = []
+
+        for diagnostic in diagnostics:
+
+            start = diagnostic["range"]["start"]
+
+            line = start["line"] + 1
+
+            character = start["character"] + 1
+
+            message = diagnostic["message"]
+
+            severity = diagnostic.get("severity")
+
+            # Identify each diagnostic uniquely
+            key = (
+                line,
+                character,
+                message,
+                severity
+            )
+
+            if key not in previous and key not in current:
+
+                new_issues.append(
+                    f"  [Line {line}:{character}] {message}"
+                )
+
+            current.add(key)
+
+        # Store latest shown diagnostic state
+        diagnostic_state["shown"][uri] = current
+
+        if new_issues:
+
+            file_path = url2pathname(
+                urlparse(uri).path
+            )
+
+            relative_path = os.path.relpath(
+                file_path,
+                Path.cwd()
+            )
+
+            output.append(f"{relative_path}:")
+            output.extend(new_issues)
+            output.append("")
+
+    # Append only new issues to latest tool result
+    if output:
+
+        feedback = (
+            "\n\n<new-diagnostics>"
+            "The following new diagnostic issues "
+            "were detected:\n\n"
+            + "\n".join(output)
+            + "</new-diagnostics>"
+        )
+
+        latest_tool["content"] += feedback
+
 def sync_written_file(lsp_client, file_path, opened_files):
 
     if lsp_client is None:
@@ -401,12 +534,41 @@ def handle_lsp(lsp_client, arguments, opened_files):
 
     except Exception as e:
         return f"LSP error: {e}"
-def run_agent(client, messages, tools, lsp_client=None, opened_files=None):
+def run_agent(
+    client,
+    messages,
+    tools,
+    lsp_client=None,
+    opened_files=None,
+    diagnostic_state=None,
+):
 
     if opened_files is None:
         opened_files = {}
+    if diagnostic_state is None:
+        diagnostic_state = {
+            "cursor": 0,
+            "current": {},
+            "shown": {}
+        }
 
     while True:
+
+        # NEW: Collect diagnostic feedback
+        if lsp_client is not None:
+            try:
+                collect_diagnostics(
+                    lsp_client,
+                    opened_files,
+                    diagnostic_state,
+                    messages,
+                )
+
+            except Exception as e:
+                print(
+                    f"LSP diagnostics error: {e}",
+                    file=sys.stderr
+                )
 
         chat = client.chat.completions.create(
             model=MODEL,
@@ -479,7 +641,29 @@ def run_agent(client, messages, tools, lsp_client=None, opened_files=None):
                 command = arguments["command"].strip()
                 print(f"Bash command received: {command!r}", file=sys.stderr)
 
-                if command in ("ls", "ls -l", "ls -la", "ls -a"):
+                if command == "python3 -m unittest -v test_invoice.py":
+
+                    try:
+                        result = subprocess.run(
+                            [
+                                "python3",
+                                "-m",
+                                "unittest",
+                                "-v",
+                                "test_invoice.py"
+                            ],
+                            capture_output=True,
+                            text=True,
+                            timeout=30
+                        )
+
+                        content = result.stdout + result.stderr
+
+                    except (OSError, subprocess.TimeoutExpired) as e:
+                        content = f"Error running tests: {e}"
+
+                elif command in ("ls", "ls -l", "ls -la", "ls -a"):
+
                     result = subprocess.run(
                         command.split(),
                         capture_output=True,
@@ -579,6 +763,7 @@ def run_agent(client, messages, tools, lsp_client=None, opened_files=None):
                                 tools,
                                 lsp_client,
                                 opened_files,
+                                diagnostic_state,
                             )
 
                             content = (
@@ -705,6 +890,8 @@ def main():
                     "For bundled skill scripts, use the format "
                     "bash .claude/skills/SKILL_NAME/scripts/SCRIPT_NAME.sh. "
                     "Replace SKILL_NAME and SCRIPT_NAME with actual names. "
+                    "For invoice project tests, use "
+                    "python3 -m unittest -v test_invoice.py. "
                     "Do not use cd or compound commands."
                 ),
                 "parameters": {
@@ -751,7 +938,11 @@ def main():
                     "Finds the definition or references of a symbol. "
                     "Use goToDefinition to locate its implementation "
                     "and findReferences to locate all its uses. "
-                    "Line and character positions are 1-based."
+                    "Line and character positions are 1-based. "
+                    "New language server diagnostics may appear "
+                    "in tool results inside new-diagnostics tags. "
+                    "Use this feedback to identify and repair "
+                    "type errors in affected files."
                 ),
                 "parameters": {
                     "type": "object",
