@@ -48,6 +48,32 @@ def discover_skills():
 
     return skills
 
+def load_skill(prompt):
+    if not prompt.startswith("/"):
+        return prompt
+
+    skill_name = prompt.split()[0][1:]
+
+    if not skill_name or not all(
+        c.isalnum() or c in "-_" for c in skill_name
+    ):
+        return prompt
+
+    skill_file = Path(".claude/skills") / skill_name / "SKILL.md"
+
+    if not skill_file.is_file():
+        return prompt
+
+    text = skill_file.read_text(encoding="utf-8")
+
+    parts = text.split("---", 2)
+
+    if len(parts) < 3:
+        return prompt
+
+    return parts[2].strip()
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("-p", required=True)
@@ -75,7 +101,7 @@ def main():
 
     messages.append({
         "role": "user",
-        "content": args.p,
+        "content": load_skill(args.p),
     })
 
     # CORRECTED INDENTATION
