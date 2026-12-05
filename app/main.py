@@ -89,7 +89,11 @@ def load_skill(prompt):
             f"User-invoked skill: /{skill_name}\n"
             f"Skill directory: {skill_file.parent.as_posix()}\n"
             "The skill instructions have already been loaded below.\n"
-            "Paths to bundled files are relative to the skill directory.\n\n"
+            "Paths to bundled files are relative to the skill directory.\n"
+            "When calling the Bash tool for a bundled script, "
+            "always use its complete path from the project root, "
+            "including the skill directory shown above.\n"
+            "Do not use cd, &&, or other compound commands.\n\n"
             + parts[2].strip()
         )
 
@@ -473,6 +477,7 @@ def run_agent(client, messages, tools, lsp_client=None, opened_files=None):
             # Bash Tool
             elif function_name == "Bash":
                 command = arguments["command"].strip()
+                print(f"Bash command received: {command!r}", file=sys.stderr)
 
                 if command in ("ls", "ls -l", "ls -la", "ls -a"):
                     result = subprocess.run(
@@ -695,7 +700,13 @@ def main():
             "type": "function",
             "function": {
                 "name": "Bash",
-                "description": "Execute a shell command",
+                "description": (
+                    "Execute a supported shell command. "
+                    "For bundled skill scripts, use the format "
+                    "bash .claude/skills/SKILL_NAME/scripts/SCRIPT_NAME.sh. "
+                    "Replace SKILL_NAME and SCRIPT_NAME with actual names. "
+                    "Do not use cd or compound commands."
+                ),
                 "parameters": {
                     "type": "object",
                     "properties": {
