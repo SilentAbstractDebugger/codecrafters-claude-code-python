@@ -3,6 +3,7 @@ import os
 import sys
 import json
 import subprocess
+from pathlib import Path
 
 from openai import OpenAI
 
@@ -16,6 +17,36 @@ MODEL = os.getenv(
     default="anthropic/claude-haiku-4.5"
 )
 
+def discover_skills():
+    skills = []
+    skills_dir = Path(".claude/skills")
+
+    if not skills_dir.exists():
+        return skills
+
+    for skill_file in sorted(skills_dir.glob("*/SKILL.md")):
+        text = skill_file.read_text(encoding="utf-8")
+
+        parts = text.split("---", 2)
+
+        if len(parts) < 3:
+            continue
+
+        frontmatter = parts[1]
+
+        name = skill_file.parent.name
+        description = ""
+
+        for line in frontmatter.splitlines():
+            if line.startswith("name:"):
+                name = line.split(":", 1)[1].strip()
+
+            elif line.startswith("description:"):
+                description = line.split(":", 1)[1].strip()
+
+        skills.append(f"- {name}: {description}")
+
+    return skills
 
 def main():
     p = argparse.ArgumentParser()
@@ -27,9 +58,25 @@ def main():
 
     client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
 
-    messages = [
-        {"role": "user", "content": args.p}
-    ]
+    skills = discover_skills()
+
+    messages = []
+
+    if skills:
+        system_prompt = (
+            "You have access to the following skills:\n\n"
+            + "\n".join(skills)
+        )
+
+        messages.append({
+            "role": "system",
+            "content": system_prompt,
+        })
+
+    messages.append({
+        "role": "user",
+        "content": args.p,
+    })
 
     # CORRECTED INDENTATION
     tools = [
