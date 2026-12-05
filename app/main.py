@@ -51,36 +51,49 @@ def discover_skills():
 
 def load_skill(prompt):
     if not prompt.startswith("/"):
-        return prompt
+        return [prompt]
 
-    # NEW: Separate skill name and arguments
-    prompt_parts = prompt.split(maxsplit=1)
-    skill_name = prompt_parts[0][1:]
+    remaining = prompt
+    bodies = []
 
-    if not skill_name or not all(
-        c.isalnum() or c in "-_" for c in skill_name
-    ):
-        return prompt
+    # NEW: Discover multiple invoked skills
+    while remaining.startswith("/"):
 
-    # NEW: Extract arguments
-    arguments = prompt_parts[1] if len(prompt_parts) > 1 else ""
+        prompt_parts = remaining.split(maxsplit=1)
+        skill_name = prompt_parts[0][1:]
+
+        if not skill_name or not all(
+            c.isalnum() or c in "-_" for c in skill_name
+        ):
+            break
+
+        skill_file = (
+            Path(".claude/skills") / skill_name / "SKILL.md"
+        )
+
+        if not skill_file.is_file():
+            break
+
+        text = skill_file.read_text(encoding="utf-8")
+
+        parts = text.split("---", 2)
+
+        if len(parts) < 3:
+            break
+
+        bodies.append(parts[2].strip())
+
+        remaining = (
+            prompt_parts[1] if len(prompt_parts) > 1 else ""
+        )
+
+    if not bodies:
+        return [prompt]
+
+    # Shared arguments for all invoked skills
+    arguments = remaining
     argument_list = arguments.split()
 
-    skill_file = Path(".claude/skills") / skill_name / "SKILL.md"
-
-    if not skill_file.is_file():
-        return prompt
-
-    text = skill_file.read_text(encoding="utf-8")
-
-    parts = text.split("---", 2)
-
-    if len(parts) < 3:
-        return prompt
-
-    body = parts[2].strip()
-
-    # NEW: Replace placeholders
     def substitute(match):
         if match.group(0) == "$ARGUMENTS":
             return arguments
@@ -92,13 +105,21 @@ def load_skill(prompt):
 
         return ""
 
-    body = re.sub(
-        r"\$ARGUMENTS\[(\d+)\]|\$(\d+)|\$ARGUMENTS",
-        substitute,
-        body
-    )
+    # NEW: Substitute arguments in every skill body
+    expanded_bodies = []
 
-    return body
+    for body in bodies:
+        body = re.sub(
+            r"\$ARGUMENTS\[(\d+)\]|\$(\d+)|\$ARGUMENTS",
+            substitute,
+            body
+        )
+
+        expanded_bodies.append(body)
+
+    return expanded_bodies
+
+   
 
 def main():
     p = argparse.ArgumentParser()
@@ -125,10 +146,11 @@ def main():
             "content": system_prompt,
         })
 
-    messages.append({
-        "role": "user",
-        "content": load_skill(args.p),
-    })
+    for body in load_skill(args.p):
+        messages.append({
+            "role": "user",
+            "content": body,
+        })
 
     # CORRECTED INDENTATION
     tools = [
