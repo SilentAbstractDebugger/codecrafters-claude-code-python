@@ -169,7 +169,7 @@ def handle_lsp(lsp_client, arguments, opened_files):
     try:
         operation = arguments["operation"]
 
-        if operation != "goToDefinition":
+        if operation not in ("goToDefinition", "findReferences"):
             return "Unsupported LSP operation"
 
         # Resolve the absolute file path
@@ -213,26 +213,83 @@ def handle_lsp(lsp_client, arguments, opened_files):
         line = arguments["line"] - 1
         character = arguments["character"] - 1
 
-        # Send definition request
+        # Prepare common request parameters
+        params = {
+            "textDocument": {
+                "uri": uri
+            },
+            "position": {
+                "line": line,
+                "character": character
+            }
+        }
+
+        # Select method according to operation
+        if operation == "goToDefinition":
+            method = "textDocument/definition"
+
+        else:
+            method = "textDocument/references"
+
+            params["context"] = {
+                "includeDeclaration": True
+            }
+
+        # Send request to language server
         result = lsp_client.call(
             "request",
             {
-                "method": "textDocument/definition",
-                "params": {
-                    "textDocument": {
-                        "uri": uri
-                    },
-                    "position": {
-                        "line": line,
-                        "character": character
-                    }
-                }
+                "method": method,
+                "params": params
             }
         )
 
-        # Handle a wrapped response if present
-        if isinstance(result, dict) and "result" in result:
-            result = result["result"]
+        # NEW: Handle findReferences results
+        if operation == "findReferences":
+
+            if not result:
+                return "No references found."
+
+            references = {}
+
+            for location in result:
+
+                reference_uri = location["uri"]
+
+                reference_path = url2pathname(
+                    urlparse(reference_uri).path
+                )
+
+                relative_path = os.path.relpath(
+                    reference_path,
+                    Path.cwd()
+                )
+
+                start = location["range"]["start"]
+
+                reference_line = start["line"] + 1
+
+                reference_character = start["character"] + 1
+
+                if relative_path not in references:
+                    references[relative_path] = []
+
+                references[relative_path].append(
+                    f"  Line {reference_line}:{reference_character}"
+                )
+
+            output = [
+                f"Found {len(result)} references "
+                f"across {len(references)} files:"
+            ]
+
+            for relative_path, locations in references.items():
+
+                output.append("")
+                output.append(f"{relative_path}:")
+                output.extend(locations)
+
+            return "\n".join(output)
 
         if not result:
             return "Definition not found"
@@ -588,15 +645,20 @@ def main():
             "function": {
                 "name": "LSP",
                 "description": (
-                    "Returns the file, line, and character "
-                    "where a symbol is defined."
+                    "Finds the definition or references of a symbol. "
+                    "Use goToDefinition to locate its implementation "
+                    "and findReferences to locate all its uses. "
+                    "Line and character positions are 1-based."
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "operation": {
                             "type": "string",
-                            "enum": ["goToDefinition"]
+                            "enum": [
+                                "goToDefinition",
+                                "findReferences"
+                            ]
                         },
                         "filePath": {
                             "type": "string",
