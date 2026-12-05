@@ -6,6 +6,8 @@ import subprocess
 from pathlib import Path
 import re
 import shlex 
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 from openai import OpenAI
 from app.lsp_client import LSPClient
@@ -159,8 +161,114 @@ def is_forked_skill(skill_name):
 
     return False
 
+def handle_lsp(lsp_client, arguments, opened_files):
 
-def run_agent(client, messages, tools):
+    if lsp_client is None:
+        return "LSP client is not configured"
+
+    try:
+        operation = arguments["operation"]
+
+        if operation != "goToDefinition":
+            return "Unsupported LSP operation"
+
+        # Resolve the absolute file path
+        file_path = Path(arguments["filePath"]).resolve()
+
+        # Convert path to file URI
+        uri = file_path.as_uri()
+
+        # Open the document only once
+        if uri not in opened_files:
+
+            language_id = lsp_client.extension_to_language.get(
+                file_path.suffix
+            )
+
+            if language_id is None:
+                return "Unsupported file extension"
+
+            file_content = file_path.read_text(
+                encoding="utf-8"
+            )
+
+            lsp_client.call(
+                "notify",
+                {
+                    "method": "textDocument/didOpen",
+                    "params": {
+                        "textDocument": {
+                            "uri": uri,
+                            "languageId": language_id,
+                            "version": 1,
+                            "text": file_content
+                        }
+                    }
+                }
+            )
+
+            opened_files.add(uri)
+
+        # Convert one-based positions to zero-based
+        line = arguments["line"] - 1
+        character = arguments["character"] - 1
+
+        # Send definition request
+        result = lsp_client.call(
+            "request",
+            {
+                "method": "textDocument/definition",
+                "params": {
+                    "textDocument": {
+                        "uri": uri
+                    },
+                    "position": {
+                        "line": line,
+                        "character": character
+                    }
+                }
+            }
+        )
+
+        # Handle a wrapped response if present
+        if isinstance(result, dict) and "result" in result:
+            result = result["result"]
+
+        if not result:
+            return "Definition not found"
+
+        if isinstance(result, list):
+            result = result[0]
+
+        # Convert returned URI to a normal path
+        definition_uri = result["uri"]
+
+        definition_path = url2pathname(
+            urlparse(definition_uri).path
+        )
+
+        relative_path = os.path.relpath(
+            definition_path,
+            Path.cwd()
+        )
+
+        # Convert zero-based positions to one-based
+        start = result["range"]["start"]
+
+        definition_line = start["line"] + 1
+        definition_character = start["character"] + 1
+
+        return (
+            f"Defined in {relative_path}:"
+            f"{definition_line}:{definition_character}"
+        )
+
+    except Exception as e:
+        return f"LSP error: {e}"
+def run_agent(client, messages, tools, lsp_client=None, opened_files=None):
+
+    if opened_files is None:
+        opened_files = set()
 
     while True:
 
@@ -319,6 +427,8 @@ def run_agent(client, messages, tools):
                                 client,
                                 subagent_messages,
                                 tools,
+                                lsp_client,
+                                opened_files,
                             )
 
                             content = (
@@ -332,7 +442,11 @@ def run_agent(client, messages, tools):
             
             
             elif function_name == "LSP":
-                content = "LSP is not implemented yet"
+                content = handle_lsp(
+                    lsp_client,
+                    arguments,
+                    opened_files,
+                )
 
             else:
                 content = "Unknown tool"
@@ -517,7 +631,13 @@ def main():
                 }
             }
         })
-    answer = run_agent(client, messages, tools)
+    answer = run_agent(
+        client,
+        messages,
+        tools,
+        lsp_client,
+    )
+
     print(answer)
 
 if __name__ == "__main__":
