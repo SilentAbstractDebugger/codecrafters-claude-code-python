@@ -161,6 +161,81 @@ def is_forked_skill(skill_name):
 
     return False
 
+def sync_written_file(lsp_client, file_path, opened_files):
+
+    if lsp_client is None:
+        return
+
+    # Resolve absolute path and URI
+    file_path = Path(file_path).resolve()
+
+    uri = file_path.as_uri()
+
+    # Check whether the file extension is supported
+    language_id = lsp_client.extension_to_language.get(
+        file_path.suffix
+    )
+
+    if language_id is None:
+        return
+
+    # Read the complete saved text
+    with open(
+        file_path,
+        "r",
+        encoding="utf-8",
+        newline=""
+    ) as file:
+        file_content = file.read()
+
+    # CASE 1: Document is already open
+    if uri in opened_files:
+
+        version = opened_files[uri] + 1
+
+        lsp_client.call(
+            "notify",
+            {
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": {
+                        "uri": uri,
+                        "version": version
+                    },
+                    "contentChanges": [
+                        {
+                            "text": file_content
+                        }
+                    ]
+                }
+            }
+        )
+
+        # Update version after successful notification
+        opened_files[uri] = version
+
+    # CASE 2: Document is not open yet
+    else:
+
+        lsp_client.call(
+            "notify",
+            {
+                "method": "textDocument/didOpen",
+                "params": {
+                    "textDocument": {
+                        "uri": uri,
+                        "languageId": language_id,
+                        "version": 1,
+                        "text": file_content
+                    }
+                }
+            }
+        )
+
+        # Record initial version
+        opened_files[uri] = 1
+
+
 def handle_lsp(lsp_client, arguments, opened_files):
 
     if lsp_client is None:
@@ -207,7 +282,7 @@ def handle_lsp(lsp_client, arguments, opened_files):
                 }
             )
 
-            opened_files.add(uri)
+            opened_files[uri] = 1
 
         # Convert one-based positions to zero-based
         line = arguments["line"] - 1
@@ -325,7 +400,7 @@ def handle_lsp(lsp_client, arguments, opened_files):
 def run_agent(client, messages, tools, lsp_client=None, opened_files=None):
 
     if opened_files is None:
-        opened_files = set()
+        opened_files = {}
 
     while True:
 
@@ -379,8 +454,21 @@ def run_agent(client, messages, tools, lsp_client=None, opened_files=None):
                 with open(file_path, "w", encoding="utf-8") as file:
                     file.write(arguments["content"])
 
-                # CORRECTED INDENTATION
-                content = "File written successfully"
+                # NEW: Synchronize saved file with LSP
+                try:
+                    sync_written_file(
+                        lsp_client,
+                        file_path,
+                        opened_files,
+                    )
+
+                    content = "File written successfully"
+
+                except Exception as e:
+                    content = (
+                        "File written successfully, "
+                        f"but LSP synchronization failed: {e}"
+                    )
 
             # Bash Tool
             elif function_name == "Bash":
@@ -582,7 +670,11 @@ def main():
             "type": "function",
             "function": {
                 "name": "Write",
-                "description": "Write content to a file",
+                "description": (
+                    "Write content to a file. "
+                    "Use this tool for code edits so that "
+                    "the language server stays synchronized."
+                ),
                 "parameters": {
                     "type": "object",
                     "properties": {
