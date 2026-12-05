@@ -139,7 +139,16 @@ def main():
             elif function_name == "Bash":
                 command = arguments["command"].strip()
 
-                if command in (
+                if command in ("ls", "ls -l", "ls -la", "ls -a"):
+                    result = subprocess.run(
+                        command.split(),
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
+                    content = result.stdout + result.stderr
+
+                elif command in (
                     "rm README_old.md",
                     "rm -f README_old.md",
                     "rm ./README_old.md",
@@ -151,8 +160,8 @@ def main():
                         text=True,
                         timeout=10,
                     )
-
                     content = result.stdout + result.stderr
+
                 else:
                     content = "Command not permitted"
 
