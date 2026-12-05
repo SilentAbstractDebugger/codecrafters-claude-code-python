@@ -5,6 +5,7 @@ import json
 import subprocess
 from pathlib import Path
 import re
+import shlex 
 
 from openai import OpenAI
 
@@ -81,7 +82,13 @@ def load_skill(prompt):
         if len(parts) < 3:
             break
 
-        bodies.append(parts[2].strip())
+        skill_body = (
+            f"Skill: {skill_name} (located at {skill_file.parent.as_posix()})\n"
+            "Paths in the instructions below are relative to that folder.\n\n"
+            + parts[2].strip()
+        )
+
+        bodies.append(skill_body)
 
         remaining = (
             prompt_parts[1] if len(prompt_parts) > 1 else ""
@@ -282,7 +289,36 @@ def main():
                         timeout=10,
                     )
                     content = result.stdout + result.stderr
+                elif command:
+                    tokens = shlex.split(command)
 
+                    if tokens and tokens[0] == "bash":
+                        tokens = tokens[1:]
+
+                    if len(tokens) == 1:
+                        script = Path(tokens[0]).resolve()
+                        skills_root = Path(".claude/skills").resolve()
+
+                        if (
+                            script.is_relative_to(skills_root)
+                            and script.is_file()
+                            and script.suffix == ".sh"
+                            and "scripts" in script.relative_to(skills_root).parts
+                        ):
+                            try:
+                                result = subprocess.run(
+                                    ["bash", str(script)],
+                                    capture_output=True,
+                                    text=True,
+                                    timeout=10,
+                                )
+                                content = result.stdout + result.stderr
+                            except (OSError, subprocess.TimeoutExpired) as e:
+                                content = str(e)
+                        else:
+                            content = "Command not permitted"
+                    else:
+                        content = "Command not permitted"
                 else:
                     content = "Command not permitted"
 
