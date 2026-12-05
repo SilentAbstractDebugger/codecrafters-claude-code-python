@@ -155,6 +155,11 @@ def main():
             "text or returning specific values.\n\n"
             "You have access to the following skills:\n\n"
             + "\n".join(skills)
+            + "\n\nIf a skill matches the user's request, "
+            "call the Skill tool with its name and follow "
+            "the instructions it returns. "
+            "If the skill instructions are already loaded, "
+            "there is no need to load them again."
         )
 
         messages.append({
@@ -222,6 +227,27 @@ def main():
                         }
                     },
                     "required": ["command"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "Skill",
+                "description": "Load a skill's instructions into the conversation",
+                "parameters": {
+                    "type": "object",
+                    "required": ["name"],
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "The name of the skill to use",
+                        },
+                        "args": {
+                            "type": "string",
+                            "description": "Optional arguments for the skill",
+                        },
+                    },
                 },
             },
         }
@@ -340,6 +366,34 @@ def main():
                         content = "Command not permitted"
                 else:
                     content = "Command not permitted"
+
+                        # NEW: Skill Tool
+            elif function_name == "Skill":
+                skill_name = arguments["name"]
+                skill_args = arguments.get("args", "")
+
+                if not re.fullmatch(r"[a-zA-Z0-9_-]+", skill_name):
+                    content = "Invalid skill name"
+
+                else:
+                    skill_file = (
+                        Path(".claude/skills")
+                        / skill_name
+                        / "SKILL.md"
+                    )
+
+                    if not skill_file.is_file():
+                        content = f"Skill not found: {skill_name}"
+
+                    else:
+                        skill_prompt = f"/{skill_name}"
+
+                        if skill_args:
+                            skill_prompt += f" {skill_args}"
+
+                        expanded_bodies = load_skill(skill_prompt)
+
+                        content = "\n\n".join(expanded_bodies)
 
             else:
                 content = "Unknown tool"
