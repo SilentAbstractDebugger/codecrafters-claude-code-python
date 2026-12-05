@@ -4,6 +4,7 @@ import sys
 import json
 import subprocess
 from pathlib import Path
+import re
 
 from openai import OpenAI
 
@@ -52,12 +53,18 @@ def load_skill(prompt):
     if not prompt.startswith("/"):
         return prompt
 
-    skill_name = prompt.split()[0][1:]
+    # NEW: Separate skill name and arguments
+    prompt_parts = prompt.split(maxsplit=1)
+    skill_name = prompt_parts[0][1:]
 
     if not skill_name or not all(
         c.isalnum() or c in "-_" for c in skill_name
     ):
         return prompt
+
+    # NEW: Extract arguments
+    arguments = prompt_parts[1] if len(prompt_parts) > 1 else ""
+    argument_list = arguments.split()
 
     skill_file = Path(".claude/skills") / skill_name / "SKILL.md"
 
@@ -71,8 +78,27 @@ def load_skill(prompt):
     if len(parts) < 3:
         return prompt
 
-    return parts[2].strip()
+    body = parts[2].strip()
 
+    # NEW: Replace placeholders
+    def substitute(match):
+        if match.group(0) == "$ARGUMENTS":
+            return arguments
+
+        index = int(match.group(1) or match.group(2))
+
+        if index < len(argument_list):
+            return argument_list[index]
+
+        return ""
+
+    body = re.sub(
+        r"\$ARGUMENTS\[(\d+)\]|\$(\d+)|\$ARGUMENTS",
+        substitute,
+        body
+    )
+
+    return body
 
 def main():
     p = argparse.ArgumentParser()
