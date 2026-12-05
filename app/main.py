@@ -8,6 +8,7 @@ import re
 import shlex 
 
 from openai import OpenAI
+from app.lsp_client import LSPClient
 
 API_KEY = os.getenv("OPENROUTER_API_KEY")
 BASE_URL = os.getenv(
@@ -328,6 +329,10 @@ def run_agent(client, messages, tools):
 
                         else:
                             content = skill_body
+            
+            
+            elif function_name == "LSP":
+                content = "LSP is not implemented yet"
 
             else:
                 content = "Unknown tool"
@@ -348,6 +353,7 @@ def main():
         raise RuntimeError("OPENROUTER_API_KEY is not set.")
 
     client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
+    lsp_client = LSPClient.from_environment()
 
     skills = discover_skills()
 
@@ -462,6 +468,55 @@ def main():
         }
     ]
 
+    if lsp_client is not None:
+        tools.append({
+            "type": "function",
+            "function": {
+                "name": "LSP",
+                "description": (
+                    "Returns the file, line, and character "
+                    "where a symbol is defined."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "operation": {
+                            "type": "string",
+                            "enum": ["goToDefinition"]
+                        },
+                        "filePath": {
+                            "type": "string",
+                            "description": (
+                                "Absolute path, or a path relative "
+                                "to the agent's current working directory."
+                            )
+                        },
+                        "line": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": (
+                                "1-based line number of the symbol."
+                            )
+                        },
+                        "character": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": (
+                                "1-based character offset in UTF-16 "
+                                "code units (same as character count "
+                                "for ASCII)."
+                            )
+                        }
+                    },
+                    "required": [
+                        "operation",
+                        "filePath",
+                        "line",
+                        "character"
+                    ]
+                }
+            }
+        })
     answer = run_agent(client, messages, tools)
     print(answer)
 
