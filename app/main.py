@@ -128,7 +128,216 @@ def load_skill(prompt):
 
     return expanded_bodies
 
-   
+
+def is_forked_skill(skill_name):
+
+    if not re.fullmatch(r"[\w-]+", skill_name):
+        return False
+
+    skill_file = (
+        Path(".claude/skills") / skill_name / "SKILL.md"
+    )
+
+    if not skill_file.is_file():
+        return False
+
+    text = skill_file.read_text(encoding="utf-8")
+
+    parts = text.split("---", 2)
+
+    if len(parts) < 3:
+        return False
+
+    frontmatter = parts[1]
+
+    for line in frontmatter.splitlines():
+        key, sep, value = line.partition(":")
+
+        if key.strip() == "context" and sep:
+            return value.strip().strip("\"'") == "fork"
+
+    return False
+
+
+def run_agent(client, messages, tools):
+
+    while True:
+
+        chat = client.chat.completions.create(
+            model=MODEL,
+            messages=messages,
+            tools=tools,
+        )
+
+        # Remaining existing agent loop
+        if not chat.choices:
+            raise RuntimeError("no choices in response")
+
+        message = chat.choices[0].message
+
+        messages.append(
+            message.model_dump(exclude_none=True)
+        )
+
+        if not message.tool_calls:
+            return message.content or ""
+
+        for tool_call in message.tool_calls:
+
+            function_name = tool_call.function.name
+            arguments = json.loads(
+                tool_call.function.arguments
+            )
+
+        # Read Tool
+            if function_name == "Read":
+                file_path = arguments["file_path"]
+
+                try:
+                    with open(file_path, "r", encoding="utf-8") as file:
+                        content = file.read()
+
+                except IsADirectoryError:
+                    content = (
+                        f"{file_path} is a directory, not a file. "
+                        "Please specify a file path."
+                    )
+
+                except OSError as e:
+                    content = f"Error reading file: {e}"
+
+            # Write Tool
+            elif function_name == "Write":
+                file_path = arguments["file_path"]
+
+                with open(file_path, "w", encoding="utf-8") as file:
+                    file.write(arguments["content"])
+
+                # CORRECTED INDENTATION
+                content = "File written successfully"
+
+            # Bash Tool
+            elif function_name == "Bash":
+                command = arguments["command"].strip()
+
+                if command in ("ls", "ls -l", "ls -la", "ls -a"):
+                    result = subprocess.run(
+                        command.split(),
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
+                    content = result.stdout + result.stderr
+
+                elif command in (
+                    "rm README_old.md",
+                    "rm -f README_old.md",
+                    "rm ./README_old.md",
+                    "rm -f ./README_old.md",
+                ):
+                    result = subprocess.run(
+                        ["rm", "-f", "--", "README_old.md"],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
+                    content = result.stdout + result.stderr
+                elif command:
+                    tokens = shlex.split(command)
+
+                    if tokens and tokens[0] == "bash":
+                        tokens = tokens[1:]
+
+                    if len(tokens) == 1:
+                        script = Path(tokens[0]).resolve()
+                        skills_root = Path(".claude/skills").resolve()
+
+                        if (
+                            script.is_relative_to(skills_root)
+                            and script.is_file()
+                            and script.suffix == ".sh"
+                            and "scripts" in script.relative_to(skills_root).parts
+                        ):
+                            try:
+                                result = subprocess.run(
+                                    ["bash", str(script)],
+                                    capture_output=True,
+                                    text=True,
+                                    timeout=10,
+                                )
+                                content = result.stdout + result.stderr
+                            except (OSError, subprocess.TimeoutExpired) as e:
+                                content = str(e)
+                        else:
+                            content = "Command not permitted"
+                    else:
+                        content = "Command not permitted"
+                else:
+                    content = "Command not permitted"
+
+                        # NEW: Skill Tool
+            elif function_name == "Skill":
+                skill_name = arguments["name"]
+                skill_args = arguments.get("args", "")
+
+                if not re.fullmatch(r"[a-zA-Z0-9_-]+", skill_name):
+                    content = "Invalid skill name"
+
+                else:
+                    skill_file = (
+                        Path(".claude/skills")
+                        / skill_name
+                        / "SKILL.md"
+                    )
+
+                    if not skill_file.is_file():
+                        content = f"Skill not found: {skill_name}"
+
+                    else:
+                        skill_prompt = f"/{skill_name}"
+
+                        if skill_args:
+                            skill_prompt += f" {skill_args}"
+
+                        expanded_bodies = load_skill(skill_prompt)
+
+                        skill_body = "\n\n".join(expanded_bodies)
+
+                        # NEW: Handle forked skills
+                        if is_forked_skill(skill_name):
+                            skill_body = skill_body.split("\n\n", 1)[1]
+
+                            subagent_messages = [
+                                {
+                                    "role": "user",
+                                    "content": skill_body,
+                                }
+                            ]
+
+                            subagent_answer = run_agent(
+                                client,
+                                subagent_messages,
+                                tools,
+                            )
+
+                            content = (
+                                f"Skill {skill_name} ran in a "
+                                "separate context and returned: "
+                                f"{subagent_answer}"
+                            )
+
+                        else:
+                            content = skill_body
+
+            else:
+                content = "Unknown tool"
+
+            messages.append({
+                "role": "tool",
+                "tool_call_id": tool_call.id,
+                "content": content,
+            })
+
 
 def main():
     p = argparse.ArgumentParser()
@@ -253,157 +462,8 @@ def main():
         }
     ]
 
-    while True:
-
-        chat = client.chat.completions.create(
-            model=MODEL,
-            messages=messages,
-            tools=tools,
-        )
-
-        if not chat.choices:
-            raise RuntimeError("no choices in response")
-
-        message = chat.choices[0].message
-
-        messages.append(
-            message.model_dump(exclude_none=True)
-        )
-
-        if not message.tool_calls:
-            print(message.content)
-            break
-
-        for tool_call in message.tool_calls:
-
-            function_name = tool_call.function.name
-            arguments = json.loads(
-                tool_call.function.arguments
-            )
-
-        # Read Tool
-            if function_name == "Read":
-                file_path = arguments["file_path"]
-
-                try:
-                    with open(file_path, "r", encoding="utf-8") as file:
-                        content = file.read()
-
-                except IsADirectoryError:
-                    content = (
-                        f"{file_path} is a directory, not a file. "
-                        "Please specify a file path."
-                    )
-
-                except OSError as e:
-                    content = f"Error reading file: {e}"
-
-            # Write Tool
-            elif function_name == "Write":
-                file_path = arguments["file_path"]
-
-                with open(file_path, "w", encoding="utf-8") as file:
-                    file.write(arguments["content"])
-
-                # CORRECTED INDENTATION
-                content = "File written successfully"
-
-            # Bash Tool
-            elif function_name == "Bash":
-                command = arguments["command"].strip()
-
-                if command in ("ls", "ls -l", "ls -la", "ls -a"):
-                    result = subprocess.run(
-                        command.split(),
-                        capture_output=True,
-                        text=True,
-                        timeout=10,
-                    )
-                    content = result.stdout + result.stderr
-
-                elif command in (
-                    "rm README_old.md",
-                    "rm -f README_old.md",
-                    "rm ./README_old.md",
-                    "rm -f ./README_old.md",
-                ):
-                    result = subprocess.run(
-                        ["rm", "-f", "--", "README_old.md"],
-                        capture_output=True,
-                        text=True,
-                        timeout=10,
-                    )
-                    content = result.stdout + result.stderr
-                elif command:
-                    tokens = shlex.split(command)
-
-                    if tokens and tokens[0] == "bash":
-                        tokens = tokens[1:]
-
-                    if len(tokens) == 1:
-                        script = Path(tokens[0]).resolve()
-                        skills_root = Path(".claude/skills").resolve()
-
-                        if (
-                            script.is_relative_to(skills_root)
-                            and script.is_file()
-                            and script.suffix == ".sh"
-                            and "scripts" in script.relative_to(skills_root).parts
-                        ):
-                            try:
-                                result = subprocess.run(
-                                    ["bash", str(script)],
-                                    capture_output=True,
-                                    text=True,
-                                    timeout=10,
-                                )
-                                content = result.stdout + result.stderr
-                            except (OSError, subprocess.TimeoutExpired) as e:
-                                content = str(e)
-                        else:
-                            content = "Command not permitted"
-                    else:
-                        content = "Command not permitted"
-                else:
-                    content = "Command not permitted"
-
-                        # NEW: Skill Tool
-            elif function_name == "Skill":
-                skill_name = arguments["name"]
-                skill_args = arguments.get("args", "")
-
-                if not re.fullmatch(r"[a-zA-Z0-9_-]+", skill_name):
-                    content = "Invalid skill name"
-
-                else:
-                    skill_file = (
-                        Path(".claude/skills")
-                        / skill_name
-                        / "SKILL.md"
-                    )
-
-                    if not skill_file.is_file():
-                        content = f"Skill not found: {skill_name}"
-
-                    else:
-                        skill_prompt = f"/{skill_name}"
-
-                        if skill_args:
-                            skill_prompt += f" {skill_args}"
-
-                        expanded_bodies = load_skill(skill_prompt)
-
-                        content = "\n\n".join(expanded_bodies)
-
-            else:
-                content = "Unknown tool"
-
-            messages.append({
-                "role": "tool",
-                "tool_call_id": tool_call.id,
-                "content": content,
-            })
-
+    answer = run_agent(client, messages, tools)
+    print(answer)
 
 if __name__ == "__main__":
     main()
